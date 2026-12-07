@@ -122,6 +122,46 @@ var result = validator.Validate("purchase-order.xml");
 
 Use `Phase.All` (`#ALL`) to evaluate every pattern regardless of phase activation.
 
+### Passing dynamic runtime parameters
+
+Schemas can declare external parameters at the `<schema>` level using `<param>`:
+
+```xml
+<schema xmlns="http://purl.oclc.org/dsdl/schematron">
+  <param name="tenantId"/>
+  <param name="maxTotal" value="100" as="xs:decimal"/>
+  <param name="currency" value="'USD'" as="xs:string"/>
+
+  <pattern>
+    <rule context="order">
+      <assert test="@tenant = $tenantId">Unexpected tenant.</assert>
+      <assert test="@currency = $currency">Expected currency <value-of select="$currency"/>.</assert>
+      <assert test="number(@total) &lt;= $maxTotal">Total exceeds <value-of select="$maxTotal"/>.</assert>
+    </rule>
+  </pattern>
+</schema>
+```
+
+Parameters declared without `@value` (or with `required="true"`) must be supplied at runtime;
+parameters with `@value` use that XPath expression as their default unless overridden. Pass
+parameter values persistently on `Validator` or per validation call:
+
+```csharp
+var validator = new Validator()
+    .SetParameter("tenantId", "acme");
+
+validator.AddSchema("order.sch");
+
+// Override defaults for a single validation call without mutating validator.Parameters:
+validator.Validate("order.xml", new Dictionary<string, object?>
+{
+    ["maxTotal"] = 250m,
+    ["currency"] = "EUR",
+});
+```
+
+Only parameters declared in the schema via `<param>` are accepted at runtime.
+
 ### Loading and inspecting a schema
 
 Use `Schema` directly when you want to inspect a Schematron document without validating
@@ -152,8 +192,8 @@ Schematron keeps the public surface intentionally small:
 - `Schema` loads and inspects Schematron documents programmatically.
 - `OutputFormatting` selects the built-in output style: `Default`/`Log`, `Simple`,
   `Boolean`, or `XML`.
-- `Validator.Phase`, `Validator.Formatter`, and `Validator.ReturnType` let you choose
-  the active phase, custom output formatter, and returned document type.
+- `Validator.Phase`, `Validator.Formatter`, `Validator.Parameters`, and `Validator.ReturnType` let you choose
+  the active phase, custom output formatter, dynamic runtime parameters, and returned document type.
 - `BadSchemaException` signals invalid schema input, while `ValidationException`
   signals XML or Schematron validation failures.
 

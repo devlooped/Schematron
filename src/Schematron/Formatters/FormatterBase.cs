@@ -107,21 +107,16 @@ public abstract class FormatterBase : IFormatter
             // Does the name element have a path attribute?
             if (nameExpr is not null)
             {
-                SetExpressionContext(nameExpr, source, ambientCtx);
+                var expr = nameExpr.Clone();
+                SetExpressionContext(expr, source, ambientCtx);
 
-                string? result = null;
-                if (nameExpr.ReturnType == XPathResultType.NodeSet)
+                var evaluated = context.Evaluate(expr);
+                var result = evaluated switch
                 {
-                    // It the result of the expression is a nodeset, we only get the element
-                    // name of the first node, which is compatible with XSLT implementation.
-                    var nodes = (XPathNodeIterator)context.Evaluate(nameExpr);
-                    if (nodes.MoveNext())
-                        result = nodes.CurrentOrThrow().Name;
-                }
-                else
-                {
-                    result = context.Evaluate(nameExpr) as string;
-                }
+                    XPathNodeIterator nodes => nodes.MoveNext() ? nodes.CurrentOrThrow().Name : null,
+                    XPathNavigator nav => nav.Name,
+                    _ => SchematronXsltContext.FormatXPathResult(evaluated),
+                };
 
                 if (result is not null)
                     sb.Append(result);
@@ -129,20 +124,10 @@ public abstract class FormatterBase : IFormatter
             // Does the value-of element have a select attribute?
             else if (selectExpr is not null)
             {
-                SetExpressionContext(selectExpr, source, ambientCtx);
+                var expr = selectExpr.Clone();
+                SetExpressionContext(expr, source, ambientCtx);
 
-                string? result;
-                if (selectExpr.ReturnType == XPathResultType.NodeSet)
-                {
-                    var nodes = (XPathNodeIterator)context.Evaluate(selectExpr);
-                    result = string.Empty;
-                    while (nodes.MoveNext())
-                        result += nodes.CurrentOrThrow().Value;
-                }
-                else
-                {
-                    result = context.Evaluate(selectExpr) as string;
-                }
+                var result = SchematronXsltContext.FormatXPathResult(context.Evaluate(expr));
 
                 if (result is not null)
                     sb.Append(result);

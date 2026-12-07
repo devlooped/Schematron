@@ -178,6 +178,10 @@ public class SchemaLoader(Schema schema)
                         current.GetAttribute("prefix", string.Empty),
                         current.GetAttribute("uri", string.Empty));
                 }
+                else if (current.LocalName == "param")
+                {
+                    AddSchemaParam(current);
+                }
             }
         }
     }
@@ -571,19 +575,60 @@ public class SchemaLoader(Schema schema)
         {
             var current = it.CurrentOrThrow();
             if (current.LocalName == "param" && Schema.IsSchematronNamespace(current.NamespaceURI))
-            {
-                var name = current.GetAttribute("name", string.Empty);
-                var value = current.GetAttribute("value", string.Empty);
-
-                if (name.Length > 0 && !schema.Params.Contains(name))
-                {
-                    schema.Params.Add(new Param { Name = name, Value = value });
-                    // Also expose as a schema-level let so they're available as variables
-                    if (!schema.Lets.Contains(name))
-                        schema.Lets.Add(new Let(name, value is { Length: > 0 } ? value : null));
-                }
-            }
+                AddSchemaParam(current);
         }
+    }
+
+    void AddSchemaParam(XPathNavigator current)
+    {
+        var name = current.GetAttribute("name", string.Empty);
+        if (string.IsNullOrWhiteSpace(name))
+            throw new BadSchemaException("Schema <param> element must declare a non-empty 'name' attribute.");
+
+        if (schema.Params.Contains(name))
+            return;
+
+        var attrNav = current.Clone();
+        var hasDefault = attrNav.MoveToAttribute("value", string.Empty);
+        var value = hasDefault ? attrNav.Value : string.Empty;
+
+        var requiredAttr = current.GetAttribute("required", string.Empty);
+        bool required;
+        if (string.IsNullOrEmpty(requiredAttr))
+        {
+            required = !hasDefault;
+        }
+        else if (requiredAttr.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+            requiredAttr.Equals("yes", StringComparison.OrdinalIgnoreCase))
+        {
+            required = true;
+        }
+        else if (requiredAttr.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+            requiredAttr.Equals("no", StringComparison.OrdinalIgnoreCase))
+        {
+            required = false;
+        }
+        else
+        {
+            throw new BadSchemaException(
+                $"Invalid 'required' attribute value '{requiredAttr}' on <param name=\"{name}\">.");
+        }
+
+        var asType = current.GetAttribute("as", string.Empty) is { Length: > 0 } a ? a : null;
+
+        schema.Params.Add(new Param
+        {
+            Name = name,
+            Value = value,
+            HasDefault = hasDefault,
+            Required = required,
+            As = asType,
+        });
+
+        // Also expose as a schema-level let so declared parameters are visible in Lets
+        // and evaluate to their default expression when not overridden at runtime.
+        if (!schema.Lets.Contains(name))
+            schema.Lets.Add(new Let(name, hasDefault && value.Length > 0 ? value : null, asType));
     }
 
     void LoadExtendsHref(XPathNavigator context)
@@ -632,6 +677,11 @@ public class SchemaLoader(Schema schema)
                 foreach (var let in extSchema.Lets)
                     if (!schema.Lets.Contains(let.Name))
                         schema.Lets.Add(let);
+
+                // Merge schema-level params
+                foreach (var param in extSchema.Params)
+                    if (!schema.Params.Contains(param.Name))
+                        schema.Params.Add(param);
             }
             catch { /* skip extends that can't be loaded */ }
         }

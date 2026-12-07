@@ -68,6 +68,11 @@ public abstract class EvaluationContextBase
     /// <summary>Gets or sets the schema to use for the validation.</summary>
     public Schema Schema { get; set; } = Schema.Empty;
 
+    /// <summary>
+    /// Gets the runtime parameter values supplied for schema <c>&lt;param&gt;</c> declarations.
+    /// </summary>
+    public IDictionary<string, object?> Parameters { get; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
     /// <remarks>
     /// When this property is set, the appropriate <see cref="IMatchedNodes"/>
     /// strategy is picked, to perform optimum for various navigator implementations.

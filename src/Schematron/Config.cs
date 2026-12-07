@@ -72,6 +72,9 @@ public class Config
         navigator.NameTable.Add("title");
         navigator.NameTable.Add("value-of");
         navigator.NameTable.Add("select");
+        navigator.NameTable.Add("param");
+        navigator.NameTable.Add("required");
+        navigator.NameTable.Add("as");
         navigator.NameTable.Add(Schema.IsoNamespace);
         navigator.NameTable.Add(Schema.LegacyNamespace);
 
