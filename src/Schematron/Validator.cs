@@ -123,6 +123,26 @@ public class Validator
     }
 
     /// <summary>
+    /// Gets the runtime parameter values supplied for schema <c>&lt;param&gt;</c> declarations.
+    /// </summary>
+    public IDictionary<string, object?> Parameters => Context.Parameters;
+
+    /// <summary>
+    /// Sets a runtime parameter value for schema <c>&lt;param&gt;</c> declarations.
+    /// </summary>
+    /// <param name="name">The parameter name declared in the Schematron schema.</param>
+    /// <param name="value">The runtime value to bind to <c>$name</c>.</param>
+    /// <returns>This <see cref="Validator"/> instance for fluent chaining.</returns>
+    public Validator SetParameter(string name, object? value)
+    {
+        if (string.IsNullOrEmpty(name))
+            throw new ArgumentException("Parameter name cannot be null or empty.", nameof(name));
+
+        Context.Parameters[name] = value;
+        return this;
+    }
+
+    /// <summary>
     /// Exposes the schematron schemas to use for validation.
     /// </summary>
     public SchemaCollection Schemas => schematrons;
@@ -218,9 +238,9 @@ public class Validator
         Context.Source = nav;
 
         if (standalone)
-            PerformValidation(Config.FullSchematron);
+            PerformSchemaMetaValidation(Config.FullSchematron);
         else
-            PerformValidation(Config.EmbeddedSchematron);
+            PerformSchemaMetaValidation(Config.EmbeddedSchematron);
 
         if (Context.HasErrors)
             throw new BadSchemaException(Context.Messages.ToString());
@@ -296,9 +316,9 @@ public class Validator
         Context.Source = nav;
 
         if (IsStandaloneSchematron(namespaceUri))
-            PerformValidation(Config.FullSchematron);
+            PerformSchemaMetaValidation(Config.FullSchematron);
         else
-            PerformValidation(Config.EmbeddedSchematron);
+            PerformSchemaMetaValidation(Config.EmbeddedSchematron);
 
         if (Context.HasErrors)
             throw new BadSchemaException(Context.Messages.ToString());
@@ -324,7 +344,18 @@ public class Validator
     /// <exception cref="ValidationException">
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
-    public void ValidateSchematron(IXPathNavigable source) => ValidateSchematron(source.CreateRequiredNavigator());
+    public void ValidateSchematron(IXPathNavigable source) => ValidateSchematron(source.CreateRequiredNavigator(), null);
+
+    /// <summary>
+    /// Performs Schematron-only validation with per-call runtime parameter values.
+    /// </summary>
+    /// <param name="source">The document to validate.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    public void ValidateSchematron(IXPathNavigable source, IReadOnlyDictionary<string, object?>? parameters)
+        => ValidateSchematron(source.CreateRequiredNavigator(), parameters);
 
     /// <summary>
     /// Performs Schematron-only validation.
@@ -332,28 +363,29 @@ public class Validator
     /// <exception cref="ValidationException">
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
-    public void ValidateSchematron(XPathNavigator file)
+    public void ValidateSchematron(XPathNavigator file) => ValidateSchematron(file, null);
+
+    /// <summary>
+    /// Performs Schematron-only validation with per-call runtime parameter values.
+    /// </summary>
+    /// <param name="file">The navigator pointing to the document to validate.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    public void ValidateSchematron(XPathNavigator file, IReadOnlyDictionary<string, object?>? parameters)
     {
+        haserrors = false;
         errors.Clear();
         Context.Source = file;
 
-        foreach (var sch in schematrons)
-        {
-            PerformValidation(sch);
-            if (Context.HasErrors)
-            {
-                haserrors = true;
-                errors.Append(Context.Messages.ToString());
-            }
-        }
+        EvaluateSchematrons(parameters);
 
         if (haserrors)
         {
             Context.Formatter.Format(errors);
             throw new ValidationException(errors.ToString());
         }
-
-        if (haserrors) throw new ValidationException(errors.ToString());
     }
 
     /// <summary>Performs validation of the document at the specified URI.</summary>
@@ -362,20 +394,38 @@ public class Validator
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
     /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
-    public IXPathNavigable Validate(string uri)
-    {
-        using var fs = new FileStream(uri, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return Validate(new XmlTextReader(fs));
-    }
+    public IXPathNavigable Validate(string uri) => Validate(uri, null);
 
-    /// <summary>Performs validation of the document using the specified reader.</summary>
-    /// <param name="reader">The reader pointing to the document to validate.</param>
-    /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
+    /// <summary>Performs validation of the document at the specified URI with per-call runtime parameter values.</summary>
+    /// <param name="uri">The document location.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
     /// <exception cref="ValidationException">
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
     /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
-    public IXPathNavigable Validate(TextReader reader) => Validate(new XmlTextReader(reader));
+    public IXPathNavigable Validate(string uri, IReadOnlyDictionary<string, object?>? parameters)
+    {
+        using var fs = new FileStream(uri, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return Validate(new XmlTextReader(fs), parameters);
+    }
+
+    /// <summary>Performs validation of the document using the specified reader.</summary>
+    /// <param name="reader">The reader pointing to the document to validate.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
+    public IXPathNavigable Validate(TextReader reader) => Validate(new XmlTextReader(reader), null);
+
+    /// <summary>Performs validation of the document using the specified reader with per-call runtime parameter values.</summary>
+    /// <param name="reader">The reader pointing to the document to validate.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
+    public IXPathNavigable Validate(TextReader reader, IReadOnlyDictionary<string, object?>? parameters)
+        => Validate(new XmlTextReader(reader), parameters);
 
     /// <summary>Performs validation of the document using the specified stream.</summary>
     /// <param name="input">The stream with the document to validate.</param>
@@ -383,7 +433,17 @@ public class Validator
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
     /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
-    public IXPathNavigable Validate(Stream input) => Validate(new XmlTextReader(input));
+    public IXPathNavigable Validate(Stream input) => Validate(new XmlTextReader(input), null);
+
+    /// <summary>Performs validation of the document using the specified stream with per-call runtime parameter values.</summary>
+    /// <param name="input">The stream with the document to validate.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
+    public IXPathNavigable Validate(Stream input, IReadOnlyDictionary<string, object?>? parameters)
+        => Validate(new XmlTextReader(input), parameters);
 
     /// <summary>Performs validation of the document using the received reader.</summary>
     /// <remarks>Where the actual work takes place</remarks>
@@ -392,8 +452,19 @@ public class Validator
     /// The document is invalid with respect to the loaded schemas.
     /// </exception>
     /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
-    public IXPathNavigable Validate(XmlReader reader)
+    public IXPathNavigable Validate(XmlReader reader) => Validate(reader, null);
+
+    /// <summary>Performs validation of the document using the received reader with per-call runtime parameter values.</summary>
+    /// <remarks>Where the actual work takes place</remarks>
+    /// <param name="reader">The reader pointing to the document to validate.</param>
+    /// <param name="parameters">Optional per-call runtime parameter values that supplement or override <see cref="Parameters"/>.</param>
+    /// <exception cref="ValidationException">
+    /// The document is invalid with respect to the loaded schemas.
+    /// </exception>
+    /// <returns>The loaded <see cref="IXPathNavigable"/> instance.</returns>
+    public IXPathNavigable Validate(XmlReader reader, IReadOnlyDictionary<string, object?>? parameters)
     {
+        haserrors = false;
         errors.Clear();
 
         var hasxml = false;
@@ -450,15 +521,7 @@ public class Validator
         haserrors = false;
         errors.Clear();
 
-        foreach (var sch in schematrons)
-        {
-            PerformValidation(sch);
-            if (Context.HasErrors)
-            {
-                haserrors = true;
-                errors.Append(Context.Messages.ToString());
-            }
-        }
+        EvaluateSchematrons(parameters);
 
         if (haserrors)
         {
@@ -480,6 +543,98 @@ public class Validator
         }
 
         return navdoc;
+    }
+
+    void EvaluateSchematrons(IReadOnlyDictionary<string, object?>? parameters)
+    {
+        var hasPersistent = Context.Parameters.Count > 0;
+        var hasPerCall = parameters is { Count: > 0 };
+
+        if (!hasPersistent && !hasPerCall)
+        {
+            foreach (var sch in schematrons)
+            {
+                PerformValidation(sch);
+                if (Context.HasErrors)
+                {
+                    haserrors = true;
+                    errors.Append(Context.Messages.ToString());
+                }
+            }
+            return;
+        }
+
+        var original = new List<KeyValuePair<string, object?>>(Context.Parameters);
+        var effective = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var kv in original)
+            effective[kv.Key] = kv.Value;
+
+        if (parameters is not null)
+            foreach (var kv in parameters)
+                effective[kv.Key] = kv.Value;
+
+        foreach (var name in effective.Keys)
+        {
+            var declared = false;
+            foreach (var sch in schematrons)
+            {
+                if (sch.Params.Contains(name))
+                {
+                    declared = true;
+                    break;
+                }
+            }
+
+            if (!declared)
+                throw new ArgumentException($"The parameter '{name}' is not declared by any loaded schema.", nameof(parameters));
+        }
+
+        try
+        {
+            foreach (var sch in schematrons)
+            {
+                Context.Parameters.Clear();
+                foreach (var param in sch.Params)
+                {
+                    if (effective.TryGetValue(param.Name, out var value))
+                        Context.Parameters[param.Name] = value;
+                }
+
+                PerformValidation(sch);
+                if (Context.HasErrors)
+                {
+                    haserrors = true;
+                    errors.Append(Context.Messages.ToString());
+                }
+            }
+        }
+        finally
+        {
+            Context.Parameters.Clear();
+            foreach (var kv in original)
+                Context.Parameters[kv.Key] = kv.Value;
+        }
+    }
+
+    void PerformSchemaMetaValidation(Schema schema)
+    {
+        if (Context.Parameters.Count == 0)
+        {
+            PerformValidation(schema);
+            return;
+        }
+
+        var original = new List<KeyValuePair<string, object?>>(Context.Parameters);
+        Context.Parameters.Clear();
+        try
+        {
+            PerformValidation(schema);
+        }
+        finally
+        {
+            foreach (var kv in original)
+                Context.Parameters[kv.Key] = kv.Value;
+        }
     }
 
     void PerformValidation(Schema schema)

@@ -14,7 +14,8 @@ public abstract class Test : EvaluableExpression
     public Test(string test, string message) : base(test)
     {
         if (ReturnType != XPathResultType.Boolean &&
-            ReturnType != XPathResultType.NodeSet)
+            ReturnType != XPathResultType.NodeSet &&
+            ReturnType != XPathResultType.Any)
             throw new InvalidExpressionException("Test expression doesn't evaluate to a boolean or nodeset result: " + test);
 
         Message = Formatters.FormattingUtils.NormalizeString(message);

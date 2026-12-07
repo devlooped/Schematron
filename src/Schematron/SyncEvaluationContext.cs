@@ -25,6 +25,7 @@ class SyncEvaluationContext : EvaluationContextBase
     public override void Start()
     {
         Reset();
+        ValidateParameters();
 
         // Is there something to evaluate at all?
         if (Schema.Patterns.Count == 0)
@@ -42,6 +43,21 @@ class SyncEvaluationContext : EvaluationContextBase
         {
             Formatter.Format(Schema, Source, Messages);
             HasErrors = true;
+        }
+    }
+
+    void ValidateParameters()
+    {
+        foreach (var kv in Parameters)
+        {
+            if (!Schema.Params.Contains(kv.Key))
+                throw new ArgumentException($"The parameter '{kv.Key}' is not declared by the schema.");
+        }
+
+        foreach (var param in Schema.Params)
+        {
+            if (param.Required && (!Parameters.TryGetValue(param.Name, out var value) || value is null))
+                throw new ArgumentException($"Required schema parameter '{param.Name}' was not provided.");
         }
     }
 
@@ -67,15 +83,11 @@ class SyncEvaluationContext : EvaluationContextBase
             try
             {
                 var whenExpr = Source.Compile(phase.When);
-                whenExpr.SetContext(SchematronXsltContext.ForLoading(Schema.NsManager));
+                whenExpr = PrepareExpression(whenExpr, Source, null, null, out var whenCtx);
+                if (whenCtx is null)
+                    whenExpr.SetContext(SchematronXsltContext.ForLoading(Schema.NsManager));
                 var whenResult = Source.Evaluate(whenExpr);
-                var whenBool = whenResult switch
-                {
-                    bool b => b,
-                    string s => !string.IsNullOrEmpty(s),
-                    _ => true
-                };
-                if (!whenBool) return false;
+                if (!ToBoolean(whenResult)) return false;
             }
             catch { /* if @when evaluation fails, proceed */ }
         }
@@ -124,7 +136,7 @@ class SyncEvaluationContext : EvaluationContextBase
             // For groups (ISO Schematron 2025), each rule evaluates independently.
             if (pattern is Group)
                 Matched.Clear();
-            if (Evaluate(rule, sb, BuildLets(pattern.Lets)))
+            if (Evaluate(rule, sb, pattern.Lets))
                 failed = true;
         }
         if (failed)
@@ -169,7 +181,7 @@ class SyncEvaluationContext : EvaluationContextBase
     /// <exception cref="InvalidOperationException">
     /// The rule to evaluate is abstract (see <see cref="Rule.IsAbstract"/>).
     /// </exception>
-    bool Evaluate(Rule rule, StringBuilder output, Dictionary<string, string>? patternLets = null)
+    bool Evaluate(Rule rule, StringBuilder output, LetCollection? patternLets = null)
     {
         if (rule.IsAbstract)
             throw new InvalidOperationException("The Rule is abstract, so it can't be evaluated.");
@@ -178,7 +190,8 @@ class SyncEvaluationContext : EvaluationContextBase
         var sb = new StringBuilder();
         Source.MoveToRoot();
         // Non-abstract rules always have a compiled expression (guarded by IsAbstract check above).
-        var nodes = Source.Select(rule.CompiledExpression!);
+        var contextExpr = PrepareExpression(rule.CompiledExpression!, Source, patternLets, null, out _);
+        var nodes = Source.Select(contextExpr);
         var evaluables = new ArrayList(nodes.Count);
 
         // The navigator doesn't contain line info
@@ -201,11 +214,16 @@ class SyncEvaluationContext : EvaluationContextBase
             try
             {
                 var visitExpr = Source.Compile(rule.VisitEach);
-                visitExpr.SetContext(Schema.NsManager);
                 var expanded = new ArrayList();
                 foreach (XPathNavigator contextNode in evaluables)
                 {
-                    var visitNodes = contextNode.Select(visitExpr);
+                    var preparedVisit = PrepareExpression(visitExpr, contextNode, patternLets, rule.Lets, out var visitCtx);
+                    if (visitCtx is null)
+                    {
+                        preparedVisit = visitExpr.Clone();
+                        preparedVisit.SetContext(Schema.NsManager);
+                    }
+                    var visitNodes = contextNode.Select(preparedVisit);
                     while (visitNodes.MoveNext())
                         expanded.Add(visitNodes.CurrentOrThrow().Clone());
                 }
@@ -250,25 +268,20 @@ class SyncEvaluationContext : EvaluationContextBase
     /// <param name="assert">The <see cref="Assert"/> to evaluate.</param>
     /// <param name="context">The context node for the execution.</param>
     /// <param name="output">Contains the builder to accumulate messages in.</param>
-    /// <param name="patternLets">A dictionary of pattern-level variable bindings (Let expressions) that will be merged with schema-level and rule-level variables during expression evaluation. Can be null if no pattern-level variables are defined.</param>
+    /// <param name="patternLets">A collection of pattern-level variable bindings (Let expressions) that will be merged with schema-level and rule-level variables during expression evaluation. Can be null if no pattern-level variables are defined.</param>
     /// <param name="ruleLets">A collection of rule-level variable bindings (Let expressions) that will be merged with schema-level and pattern-level variables during expression evaluation. Can be null if no rule-level variables are defined.</param>
     /// <returns>A boolean indicating if a new message was added.</returns>
     bool EvaluateAssert(Assert assert, XPathNavigator context, StringBuilder output,
-        Dictionary<string, string>? patternLets = null, LetCollection? ruleLets = null)
+        LetCollection? patternLets = null, LetCollection? ruleLets = null)
     {
         var expr = PrepareExpression(assert.CompiledExpression!, context, patternLets, ruleLets, out var xsltCtx);
         var eval = context.Evaluate(expr);
-        var result = true;
-
-        if (assert.ReturnType == XPathResultType.Boolean)
+        var result = assert.ReturnType switch
         {
-            result = (bool)eval;
-        }
-        else if (assert.ReturnType == XPathResultType.NodeSet &&
-            ((XPathNodeIterator)eval).Count == 0)
-        {
-            result = false;
-        }
+            XPathResultType.Boolean => (bool)eval,
+            XPathResultType.NodeSet => ((XPathNodeIterator)eval).Count != 0,
+            _ => ToBoolean(eval),
+        };
 
         if (!result)
         {
@@ -290,25 +303,20 @@ class SyncEvaluationContext : EvaluationContextBase
     /// <param name="report">The <see cref="Report"/> to evaluate.</param>
     /// <param name="context">The context node for the execution.</param>
     /// <param name="output">Contains the builder to accumulate messages in.</param>
-    /// <param name="patternLets">A dictionary of pattern-level variable bindings (Let expressions) that will be merged with schema-level and rule-level variables during expression evaluation. Can be null if no pattern-level variables are defined.</param>
+    /// <param name="patternLets">A collection of pattern-level variable bindings (Let expressions) that will be merged with schema-level and rule-level variables during expression evaluation. Can be null if no pattern-level variables are defined.</param>
     /// <param name="ruleLets">A collection of rule-level variable bindings (Let expressions) that will be merged with schema-level and pattern-level variables during expression evaluation. Can be null if no rule-level variables are defined.</param>
     /// <returns>A boolean indicating if a new message was added.</returns>
     bool EvaluateReport(Report report, XPathNavigator context, StringBuilder output,
-        Dictionary<string, string>? patternLets = null, LetCollection? ruleLets = null)
+        LetCollection? patternLets = null, LetCollection? ruleLets = null)
     {
         var expr = PrepareExpression(report.CompiledExpression!, context, patternLets, ruleLets, out var xsltCtx);
         var eval = context.Evaluate(expr);
-        var result = false;
-
-        if (report.ReturnType == XPathResultType.Boolean)
+        var result = report.ReturnType switch
         {
-            result = (bool)eval;
-        }
-        else if (report.ReturnType == XPathResultType.NodeSet &&
-            ((XPathNodeIterator)eval).Count != 0)
-        {
-            result = true;
-        }
+            XPathResultType.Boolean => (bool)eval,
+            XPathResultType.NodeSet => ((XPathNodeIterator)eval).Count != 0,
+            _ => ToBoolean(eval),
+        };
 
         if (result)
         {
@@ -319,52 +327,54 @@ class SyncEvaluationContext : EvaluationContextBase
         return result;
     }
 
-    // -------------------------------------------------------------------------
-    // Helper: build a merged variable dictionary (schema → pattern → rule scope).
-    // -------------------------------------------------------------------------
-
-    Dictionary<string, string> BuildLets(LetCollection? extraLets = null)
+    static bool ToBoolean(object? eval) => eval switch
     {
-        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        bool b => b,
+        XPathNodeIterator nodes => nodes.Count > 0,
+        string s => s.Length > 0,
+        double d => !double.IsNaN(d) && d != 0,
+        XPathNavigator => true,
+        _ => eval is not null,
+    };
 
-        foreach (var let in Schema.Lets)
-            if (let.Value is not null)
-                result[let.Name] = let.Value;
-
-        if (extraLets is not null)
-            foreach (var let in extraLets)
-                if (let.Value is not null)
-                    result[let.Name] = let.Value;
-
-        return result;
-    }
-
-    // Prepares an XPathExpression to be evaluated with variable support.
-    // When no variables are in scope this is a no-op (returns the original expression).
+    // Prepares an XPathExpression to be evaluated with variable and runtime parameter support.
+    // When no variables or parameters are in scope this is a no-op (returns the original expression).
     XPathExpression PrepareExpression(
         XPathExpression expr,
         XPathNavigator context,
-        Dictionary<string, string>? patternLets,
+        LetCollection? patternLets,
         LetCollection? ruleLets,
         out SchematronXsltContext? xsltCtx)
     {
-        var hasVars = (Schema.Lets.Count + (patternLets?.Count ?? 0) + (ruleLets?.Count ?? 0)) > 0;
+        var hasVars = (Schema.Lets.Count + Schema.Params.Count + Parameters.Count + (patternLets?.Count ?? 0) + (ruleLets?.Count ?? 0)) > 0;
         if (!hasVars)
         {
             xsltCtx = null;
             return expr;
         }
 
-        var vars = new Dictionary<string, string>(StringComparer.Ordinal);
+        var vars = new Dictionary<string, VariableBinding>(StringComparer.Ordinal);
         foreach (var let in Schema.Lets)
-            if (let.Value is not null) vars[let.Name] = let.Value;
+            if (let.Value is not null)
+                vars[let.Name] = VariableBinding.FromExpression(let.Value);
+
+        foreach (var param in Schema.Params)
+        {
+            if (Parameters.TryGetValue(param.Name, out var runtimeValue))
+                vars[param.Name] = VariableBinding.FromRuntimeValue(runtimeValue);
+            else if (param.HasDefault && param.Value.Length > 0 && !vars.ContainsKey(param.Name))
+                vars[param.Name] = VariableBinding.FromExpression(param.Value);
+        }
 
         if (patternLets is not null)
-            foreach (var kv in patternLets) vars[kv.Key] = kv.Value;
+            foreach (var let in patternLets)
+                if (let.Value is not null)
+                    vars[let.Name] = VariableBinding.FromExpression(let.Value);
 
         if (ruleLets is not null)
             foreach (var let in ruleLets)
-                if (let.Value is not null) vars[let.Name] = let.Value;
+                if (let.Value is not null)
+                    vars[let.Name] = VariableBinding.FromExpression(let.Value);
 
         xsltCtx = new SchematronXsltContext(vars, context, Schema.NsManager);
         var clone = expr.Clone();
